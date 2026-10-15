@@ -3,13 +3,12 @@
 import ast
 import warnings
 
-import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import FunctionTransformer, StandardScaler
+from sklearn.preprocessing import StandardScaler
 
 
 def _called_name(call: ast.Call) -> str | None:
@@ -19,6 +18,13 @@ def _called_name(call: ast.Call) -> str | None:
     if isinstance(call.func, ast.Attribute):
         return call.func.attr
     return None
+
+
+def _is_recursive(fn: ast.FunctionDef) -> bool:
+    """Vrai si la fonction s'appelle elle-même."""
+    return any(
+        isinstance(n, ast.Call) and _called_name(n) == fn.name for n in ast.walk(fn)
+    )
 
 
 def ast_tokens(code: str | None) -> str:
@@ -51,13 +57,8 @@ def ast_tokens(code: str | None) -> str:
             tokens.append(f"IMP_{node.module.split('.')[0]}")
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
             tokens.append("MOD_OP")
-        elif isinstance(node, ast.FunctionDef):
-            # récursive si elle s'appelle elle-même
-            if any(
-                isinstance(n, ast.Call) and _called_name(n) == node.name
-                for n in ast.walk(node)
-            ):
-                tokens.append("RECURSIVE_FN")
+        elif isinstance(node, ast.FunctionDef) and _is_recursive(node):
+            tokens.append("RECURSIVE_FN")
     return " ".join(tokens)
 
 
