@@ -118,3 +118,33 @@ def load_history(path: Path = HISTORY_PATH) -> pd.DataFrame:
     if not path.exists():
         return pd.DataFrame()
     return pd.read_json(path, lines=True)
+
+
+def bootstrap_ci(
+    Y: np.ndarray,
+    P: np.ndarray,
+    thresholds: np.ndarray,
+    scopes: dict[str, list[int]],
+    n_boot: int = 200,
+    seed: int = 42,
+) -> pd.DataFrame:
+    """Métriques et intervalle de confiance à 95 % par bootstrap sur les problèmes.
+
+    On rééchantillonne les lignes du test avec remise ; les seuils restent
+    ceux appris sur le train. Les bornes sont les quantiles 2,5 % et 97,5 %.
+    """
+    rng = np.random.default_rng(seed)
+    point = compute_metrics(Y, P, thresholds, scopes)
+    draws = [
+        compute_metrics(Y[i], P[i], thresholds, scopes)
+        for i in (rng.integers(0, len(Y), len(Y)) for _ in range(n_boot))
+    ]
+    rows = []
+    for key, value in point.items():
+        samples = [d[key] for d in draws]
+        scope, metric = key.split("_", 1)
+        rows.append({
+            "scope": scope, "metric": metric, "value": value,
+            "low": np.quantile(samples, 0.025), "high": np.quantile(samples, 0.975),
+        })  # fmt: skip
+    return pd.DataFrame(rows)

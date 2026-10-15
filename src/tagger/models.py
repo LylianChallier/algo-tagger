@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.multiclass import OneVsRestClassifier
 from sklearn.pipeline import Pipeline
@@ -48,3 +49,15 @@ def build_model(
             ("clf", make_logreg(params)),
         ]
     )
+
+
+def top_tokens(
+    model: Pipeline, tags: list[str], tag: str, k: int = 10
+) -> list[tuple[str, float]]:
+    """Les k features au plus gros coefficient positif dans la LR du tag."""
+    estimator = model.named_steps["clf"].estimators_[tags.index(tag)]
+    if not hasattr(estimator, "coef_"):  # tag sans positif : prédicteur constant
+        return []
+    names = model.named_steps["features"].get_feature_names_out()
+    coef = estimator.coef_[0]
+    return [(names[i], float(coef[i])) for i in np.argsort(-coef)[:k]]

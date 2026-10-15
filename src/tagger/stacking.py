@@ -14,7 +14,7 @@ from tagger.evaluate import (
     tune_thresholds,
 )
 from tagger.experiments import EXPERIMENTS, oof_predict, run_experiment
-from tagger.models import load_params, make_logreg
+from tagger.models import build_model, load_params, make_logreg
 
 # Modèles de niveau 1 : texte seul, code seul, et le modèle complet
 BASE_MODELS: dict[str, dict] = {
@@ -92,3 +92,34 @@ def run_all(
         run_experiment(name, df, Y, tags, n_splits, path)
     run_stacking(df, Y, tags, n_splits, path=path)
     return load_history(path)
+
+
+def fit_predict_stacking(
+    train: pd.DataFrame,
+    Y_train: np.ndarray,
+    test: pd.DataFrame,
+    folds: list,
+    meta_params: dict | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Stacking entraîné sur train, appliqué à test. Renvoie (P_test, seuils, P_oof_meta).
+
+    Le niveau 1 est ajusté sur tout le train pour prédire le test ; le
+    méta-modèle apprend sur les probabilités hors-fold du train.
+    """
+    params = meta_params or {**load_params(), "C": 0.1}
+    imputer = SimpleImputer(strategy="median").fit(train[["difficulty"]])
+    X_train = meta_features(level1_oof(train, Y_train, folds), train, imputer)
+    level1_test = {
+        name: build_model(**kw).fit(train, Y_train).predict_proba(test)
+        for name, kw in BASE_MODELS.items()
+    }
+    X_test = meta_features(level1_test, test, imputer)
+
+    P_oof = np.zeros(Y_train.shape)
+    for tr, va in folds:
+        P_oof[va] = (
+            make_logreg(params).fit(X_train[tr], Y_train[tr]).predict_proba(X_train[va])
+        )
+    thresholds = tune_thresholds(Y_train, P_oof)
+    P_test = make_logreg(params).fit(X_train, Y_train).predict_proba(X_test)
+    return P_test, thresholds, P_oof

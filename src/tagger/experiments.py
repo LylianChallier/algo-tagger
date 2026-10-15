@@ -18,6 +18,19 @@ _CODE_BASE = {"statement": 1.0, "code": 1.0, "ast": 1.0}
 _SPECS = {**_CODE_BASE, "input_spec": 0.5, "output_spec": 0.5, "notes": 0.5}
 _CONSTRAINTS = {**_SPECS, "constraints": 0.5}
 
+
+def make_config(
+    specs: bool = True, constraints: bool = False, difficulty: bool = True
+) -> dict:
+    """Configuration de features : énoncé + code + AST, plus des blocs optionnels."""
+    weights = dict(_CODE_BASE)
+    if specs:
+        weights |= {k: v for k, v in _SPECS.items() if k not in _CODE_BASE}
+    if constraints:
+        weights["constraints"] = _CONSTRAINTS["constraints"]
+    return {"weights": weights, "use_difficulty": difficulty}
+
+
 # Chaque ligne ajoute une source de features à la précédente.
 EXPERIMENTS: dict[str, dict] = {
     "statement": {"weights": {"statement": 1.0}, "use_difficulty": False},
