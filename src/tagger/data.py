@@ -1,11 +1,23 @@
 """Chargement des JSON et nettoyage des énoncés."""
 
+import ast
 import json
 import re
+import warnings
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from iterstrat.ml_stratifiers import (
+    MultilabelStratifiedKFold,
+    MultilabelStratifiedShuffleSplit,
+)
+
+SEED = 42
+ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = ROOT / "code_classification_dataset"
+SPLIT_PATH = ROOT / "data" / "splits" / "test_ids.txt"
 
 # Le LaTeX Codeforces est délimité par $$$...$$$
 _MATH = re.compile(r"\$\$\$(.*?)\$\$\$", re.DOTALL)
@@ -30,14 +42,93 @@ def clean_latex(text: str | None) -> str:
     return _MATH.sub(convert, text)
 
 
-def load_dataset(data_dir: str | Path) -> pd.DataFrame:
+def python2_to_3(code: str) -> str:
+    """Convertit du Python 2 en Python 3 (print x, xrange, raw_input...) avec 2to3.
+
+    Renvoie le code d'origine si la conversion échoue. lib2to3 disparaît en
+    Python 3.13 : le projet vise 3.12.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        from lib2to3.refactor import RefactoringTool, get_fixers_from_package
+
+        tool = RefactoringTool(get_fixers_from_package("lib2to3.fixes"))
+        try:
+            return str(tool.refactor_string(code.rstrip() + "\n", "<code>"))
+        except Exception:  # noqa: BLE001 - 2to3 lève des erreurs de types variés
+            return code
+
+
+def _parses(code: str) -> bool:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    return True
+
+
+def normalize_code(code: str | None) -> str:
+    """Rend le code parsable en Python 3 quand c'est possible."""
+    code = code or ""
+    if _parses(code):
+        return code
+    converted = python2_to_3(code)
+    return converted if _parses(converted) else code
+
+
+def load_dataset(data_dir: str | Path = DATA_DIR) -> pd.DataFrame:
     """Charge tous les sample_*.json dans un DataFrame prêt pour les features."""
     rows = [
         json.loads(p.read_text()) for p in sorted(Path(data_dir).glob("sample_*.json"))
     ]
     df = pd.DataFrame(rows)
+    df["source_code_raw"] = df["source_code"]
+    df["source_code"] = df["source_code_raw"].map(normalize_code)
     df["statement"] = df["prob_desc_description"].map(clean_latex)
     df["tags"] = df["tags"].map(lambda t: t if isinstance(t, list) else [])
     df["difficulty"] = pd.to_numeric(df["difficulty"], errors="coerce")
     df.loc[df["difficulty"] < 0, "difficulty"] = np.nan  # -1 = inconnue
     return df
+
+
+def binarize_tags(df: pd.DataFrame) -> tuple[np.ndarray, list[str]]:
+    """Matrice binaire (n, K) des tags et liste ordonnée des noms."""
+    tags = sorted({t for ts in df["tags"] for t in ts})
+    index = {t: i for i, t in enumerate(tags)}
+    Y = np.zeros((len(df), len(tags)), dtype=int)
+    for row, ts in enumerate(df["tags"]):
+        for t in ts:
+            Y[row, index[t]] = 1
+    return Y, tags
+
+
+def split_train_test(
+    df: pd.DataFrame, Y: np.ndarray, path: Path = SPLIT_PATH, test_size: float = 0.2
+) -> tuple[np.ndarray, np.ndarray]:
+    """Indices (train, test). Le test est tiré une seule fois puis relu depuis `path`.
+
+    Stratification multi-label : chaque tag garde à peu près la même
+    proportion dans le test, y compris les tags rares.
+    """
+    if not path.exists():
+        splitter = MultilabelStratifiedShuffleSplit(
+            n_splits=1, test_size=test_size, random_state=SEED
+        )
+        _, test_idx = next(splitter.split(np.zeros(len(df)), Y))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(df["src_uid"].iloc[sorted(test_idx)]))
+    test_uids = set(path.read_text().split())
+    is_test = df["src_uid"].isin(test_uids).to_numpy()
+    return np.where(~is_test)[0], np.where(is_test)[0]
+
+
+def cv_folds(
+    Y: np.ndarray, n_splits: int = 5
+) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    """Folds stratifiés multi-label : 5 -> 5 x 20 %, 10 -> 10 x 10 %."""
+    kfold = MultilabelStratifiedKFold(
+        n_splits=n_splits, shuffle=True, random_state=SEED
+    )
+    yield from kfold.split(np.zeros(len(Y)), Y)
