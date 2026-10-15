@@ -13,6 +13,11 @@ from tagger.evaluate import (
 )
 from tagger.models import build_model
 
+_CODE_BASE = {"statement": 1.0, "code": 1.0, "ast": 1.0}
+# spécifications d'entrée/sortie et notes : texte plus court et plus répétitif, poids réduit
+_SPECS = {**_CODE_BASE, "input_spec": 0.5, "output_spec": 0.5, "notes": 0.5}
+_CONSTRAINTS = {**_SPECS, "constraints": 0.5}
+
 # Chaque ligne ajoute une source de features à la précédente.
 EXPERIMENTS: dict[str, dict] = {
     "statement": {"weights": {"statement": 1.0}, "use_difficulty": False},
@@ -21,10 +26,9 @@ EXPERIMENTS: dict[str, dict] = {
         "weights": {"statement": 1.0, "code": 1.0, "ast": 1.0},
         "use_difficulty": False,
     },
-    "+difficulty": {
-        "weights": {"statement": 1.0, "code": 1.0, "ast": 1.0},
-        "use_difficulty": True,
-    },
+    "+difficulty": {"weights": _CODE_BASE, "use_difficulty": True},
+    "+specs": {"weights": _SPECS, "use_difficulty": True},
+    "+constraints": {"weights": _CONSTRAINTS, "use_difficulty": True},
 }
 
 

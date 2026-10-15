@@ -14,6 +14,8 @@ from iterstrat.ml_stratifiers import (
     MultilabelStratifiedShuffleSplit,
 )
 
+from tagger.features import constraint_tokens
+
 SEED = 42
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "code_classification_dataset"
@@ -29,7 +31,7 @@ _TEX_SYMBOLS = {
 
 def clean_latex(text: str | None) -> str:
     """Retire les $$$ et transforme les symboles LaTeX courants en ASCII."""
-    if not text:
+    if not isinstance(text, str):  # None ou NaN
         return ""
 
     def convert(match: re.Match) -> str:
@@ -86,6 +88,21 @@ def load_dataset(data_dir: str | Path = DATA_DIR) -> pd.DataFrame:
     df = pd.DataFrame(rows)
     df["source_code_raw"] = df["source_code"]
     df["source_code"] = df["source_code_raw"].map(normalize_code)
+    # les contraintes se lisent dans le LaTeX brut, avant nettoyage
+    df["constraints"] = [
+        constraint_tokens(spec, tl, ml)
+        for spec, tl, ml in zip(
+            df["prob_desc_input_spec"],
+            df["prob_desc_time_limit"],
+            df["prob_desc_memory_limit"],
+        )
+    ]
+    for col, raw in {
+        "input_spec": "prob_desc_input_spec",
+        "output_spec": "prob_desc_output_spec",
+        "notes": "prob_desc_notes",
+    }.items():
+        df[col] = df[raw].map(clean_latex)
     df["statement"] = df["prob_desc_description"].map(clean_latex)
     df["tags"] = df["tags"].map(lambda t: t if isinstance(t, list) else [])
     df["difficulty"] = pd.to_numeric(df["difficulty"], errors="coerce")
