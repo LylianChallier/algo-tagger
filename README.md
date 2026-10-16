@@ -7,37 +7,52 @@
 ![tests](https://img.shields.io/badge/tests-pytest-0A9EDC?logo=pytest&logoColor=white)
 ![CLI](https://img.shields.io/badge/CLI-typer-009688)
 
-Prédire les **37 tags** d'un exercice Codeforces (classification multi-label) à partir de son énoncé, de ses spécifications d'entrée/sortie, de la solution Python et de sa difficulté.
+Prédire les **37 tags** d'un exercice Codeforces (classification multi-label) à partir de son énoncé, de ses spécifications d'entrée/sortie et d'une solution Python.
+
+## Démarche
+
+1. **Lire les papiers** : Lobanov et al. 2023 (énoncé + code, GGNN) et Kim et al. 2024 (énoncé seul, BigBird vs XGBoost).
+2. **Explorer les données**, en particulier la sous-représentation des tags (de 35 % à 0,1 %).
+3. **Ajouter les sources une à une**, toujours avec la même tête (une régression logistique par tag, seuil par tag réglé hors-fold) :
+
+| # | Modèle | Représentation |
+|---|---|---|
+| 1 | `statement` | TF-IDF de l'énoncé |
+| 2 | `code` | TF-IDF du code + tokens AST (`For>For`, `CALL_heappush`, `MOD_OP`...) |
+| 3 | `statement+code` | 1 + 2 |
+| 4 | `statement+code+specs` | 3 + TF-IDF des spécifications d'entrée/sortie (**retenu**) |
+| 5 | `bert`, `sbert` | embeddings BERT / Sentence-BERT figés de l'énoncé |
+
+4. **Comparer** les modèles et **expliquer** pourquoi certains tags sont mal prédits.
 
 ## Résultats (test figé, 1 015 problèmes)
 
-| Périmètre | MF1 | mF1 | PR-AUC |
-|---|---|---|---|
-| 37 tags | 0,404 [0,377 ; 0,443] | 0,531 [0,515 ; 0,544] | 0,415 [0,401 ; 0,476] |
-| top-20 | 0,533 [0,512 ; 0,548] | 0,539 [0,523 ; 0,552] | 0,546 [0,527 ; 0,574] |
-| 8 tags du sujet | 0,635 [0,591 ; 0,673] | 0,625 [0,601 ; 0,658] | 0,663 [0,624 ; 0,709] |
+| Modèle | PR-AUC 37 | MF1 37 | mF1 37 | acc 37 | P 37 | R 37 | PR-AUC top-20 | MF1 top-20 | mF1 top-20 | acc top-20 | P top-20 | R top-20 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Énoncé TF-IDF | 0,318 | 0,336 | 0,411 | 0,269 | 0,304 | 0,467 | 0,421 | 0,445 | 0,445 | 0,298 | 0,389 | 0,578 |
+| Code + AST | 0,294 | 0,291 | 0,455 | 0,315 | 0,263 | 0,360 | 0,445 | 0,454 | 0,483 | 0,339 | 0,395 | 0,553 |
+| Énoncé + code | 0,387 | 0,385 | 0,512 | 0,367 | 0,357 | 0,455 | 0,522 | 0,523 | 0,526 | 0,378 | 0,480 | 0,597 |
+| **+ specs** | **0,405** | **0,406** | **0,525** | **0,379** | **0,397** | 0,458 | **0,539** | **0,532** | **0,536** | **0,388** | **0,500** | **0,599** |
+| BERT figé | 0,272 | 0,291 | 0,385 | 0,250 | 0,245 | 0,419 | 0,361 | 0,402 | 0,413 | 0,272 | 0,334 | 0,568 |
+| Sentence-BERT figé | 0,317 | 0,330 | 0,396 | 0,258 | 0,292 | 0,496 | 0,420 | 0,447 | 0,452 | 0,308 | 0,390 | 0,572 |
 
-Intervalles à 95 % par bootstrap des problèmes du test. Les seuils de décision sont appris sur les prédictions hors-fold du train ; le test n'a servi qu'à la mesure finale (et à comparer trois variantes de features : les chiffres sont donc légèrement optimistes).
+PR-AUC macro, F1 macro (MF1) et micro (mF1), accuracy de Jaccard, précision et rappel macro ; sur les 37 tags et sur les 20 tags les plus fréquents du train. C et les seuils sont réglés par CV 5 folds sur le train ; le test ne sert qu'à la mesure. Intervalles bootstrap dans le notebook 02.
 
-| F1 par tag | Ablation des sources de features |
+| Modèles | PR-AUC par tag |
 |---|---|
-| ![F1 par tag](reports/figures/f1_par_tag.png) | ![Ablation](reports/figures/ablation.png) |
+| ![Comparaison](reports/figures/comparaison_modeles.png) | ![PR-AUC par tag](reports/figures/pr_auc_par_tag_modele.png) |
 
-Les tags à fort signal lexical (`interactive`, `games`, `trees`, `strings`) sont bien prédits ; les tags très rares (`schedules`, `2-sat`, `meet-in-the-middle`) restent hors de portée avec 1 à 4 exemples de test. Les autres figures sont dans [reports/figures/](reports/figures/).
+**À retenir.** L'énoncé réussit les tags de *thème* (`games`, `probabilities`, `geometry`, `trees`), le code les tags de *méthode* (`dp`, `binary search`, `sortings`, `dsu`) : leur fusion est le seul gain net (+0,07 de PR-AUC). BERT figé n'apporte rien par rapport au TF-IDF de l'énoncé (PR-AUC par tag corrélées à 0,98). Les tags mal prédits sont rares (moins de 10 positifs de test), sans signal lexical (`brute force`, `implementation`), résolubles par d'autres méthodes que la solution fournie (`two pointers`, `ternary search`), ou annotés de façon incohérente (38 % des `trees` seulement sont `graphs`).
 
-## Méthode
+## Repères de la littérature (non comparables)
 
-1. **Énoncé** : TF-IDF (unigrammes + bigrammes, `sublinear_tf`) après nettoyage du LaTeX `$$$`.
-2. **Spécifications d'entrée/sortie et notes** : un TF-IDF par champ, poids réduit.
-3. **Code** : TF-IDF sur les identifiants et appels de bibliothèque.
-4. **AST** : types de nœuds, paires parent>enfant (`For>For`), appels (`CALL_heappush`), imports, `MOD_OP`, récursivité, puis TF-IDF. Les 18 % de codes Python 2 sont convertis avec `2to3` (`print x`, `xrange`...) pour que `ast.parse` fonctionne.
-5. **Difficulté** (imputée par la médiane + indicateur de valeur manquante) et, en option, tokens de contraintes (`1 \le n \le 2 \cdot 10^5` → `BOUND_n_1e5`).
-6. **Classifieur** : une régression logistique par tag (one-vs-rest, `class_weight="balanced"`), $p_k(x)=\sigma(w_k^\top x+b_k)$.
-7. **Décision** : le tag $k$ est prédit si $p_k(x)\ge\tau_k$, avec un seuil $\tau_k$ par tag maximisant son F1 sur les probabilités hors-fold.
+| Papier | Périmètre | Modèle | PR-AUC | F1 macro |
+|---|---|---|---|---|
+| Lobanov et al. 2023 | 30 tags, énoncé | BERT fine-tuné | 0,273 | 0,308 |
+| Lobanov et al. 2023 | 30 tags, énoncé + centaines de solutions C++ | BERT + GGNN | 0,542 | 0,532 |
+| Kim et al. 2024 | top-20, énoncé | XGBoost / BigBird fine-tuné | – | 0,431 / 0,428 |
 
-Un méta-modèle de stacking (probabilités hors-fold de tous les tags) est disponible mais n'améliore pas la LR simple (PR-AUC 0,364 contre 0,403 en CV) : il est désactivé par défaut.
-
-**Métriques.** MF1 (macro-F1, sensible aux tags rares), mF1 (micro, dominée par les tags fréquents) et PR-AUC macro (indépendante du seuil), plus un rapport par tag (précision, rappel, F1, PR-AUC, support).
+Autres problèmes, autres tags, split chronologique chez Lobanov : ces chiffres donnent un ordre de grandeur, pas un classement.
 
 ## Installation
 
@@ -49,35 +64,36 @@ Les données ne sont pas versionnées : placer les `sample_*.json` dans `code_cl
 
 ## Utilisation (CLI)
 
+La CLI sert le modèle retenu (`statement+code+specs`).
+
 ```bash
-uv run tagger train                          # ~25 s : entraîne, règle les seuils, sauvegarde models/tagger.joblib
-uv run tagger predict fichier.json           # tags prédits + probabilités
-uv run tagger evaluate code_classification_dataset   # MF1, mF1, PR-AUC + rapport par tag
+uv run tagger train                                  # ~20 s : CV pour les seuils, ajustement, models/tagger.joblib
+uv run tagger predict fichier.json                   # tags prédits + probabilités
+uv run tagger evaluate code_classification_dataset   # 6 métriques x (37 tags, top-20) + rapport par tag
 ```
 
-`evaluate` ne garde que les problèmes du test figé (`data/splits/test_ids.txt`) s'il y en a dans le dossier ; sinon il évalue tout le dossier. Mesuré : `predict` ≈ 1 s, `evaluate` sur les 1 015 problèmes du test ≈ 4 s (conversion Python 2 parallélisée).
+`evaluate` ne garde que les problèmes du test figé (`data/splits/test_ids.txt`) s'il y en a dans le dossier ; sinon il évalue tout le dossier. Mesuré : `predict` ≈ 1 s, `evaluate` sur les 1 015 problèmes du test ≈ 4 s.
 
-## Reproduire les résultats
+## Reproduire
 
-- [notebooks/01_exploration.ipynb](notebooks/01_exploration.ipynb) : exploration, réglage de C et sélection des features.
-- [notebooks/02_final_method.ipynb](notebooks/02_final_method.ipynb) : la méthode pas à pas, les figures et la comparaison à la littérature.
-- L'historique des métriques de toutes les expériences est dans `reports/metrics_history.jsonl` (réécrit par `01_exploration.ipynb`).
-- Paramètres de la LR : [configs/logreg.json](configs/logreg.json) (choisis par CV).
+- [notebooks/01_exploration.ipynb](notebooks/01_exploration.ipynb) : lecture des papiers, exploration, sous-représentation.
+- [notebooks/02_modeles.ipynb](notebooks/02_modeles.ipynb) : réglage de C, les cinq modèles, comparaison, analyse par tag (≈ 3 min, plus ≈ 7 min au premier calcul des embeddings, mis en cache dans `data/embeddings/`).
+- Résultats exportés dans `reports/results_cv.csv`, `reports/results_test.csv`, `reports/per_tag_test.csv` ; figures dans `reports/figures/`.
+- Plan de présentation : [reports/slides_plan.md](reports/slides_plan.md).
 
 ## Structure
 
 ```
 src/tagger/
 ├── data.py         chargement, nettoyage LaTeX, 2to3, split figé, folds
-├── features.py     TF-IDF par champ, tokens AST, tokens de contraintes
-├── models.py       LR one-vs-rest, paramètres sauvegardés
-├── evaluate.py     MF1 / mF1 / PR-AUC, seuils, rapport par tag, bootstrap
-├── experiments.py  ajout successif de features, historique
-├── stacking.py     méta-modèle (optionnel)
-├── pipeline.py     seuils hors-fold + ajustement + prédiction
+├── features.py     TF-IDF par champ, tokens AST
+├── embeddings.py   embeddings BERT figés, cache disque
+├── models.py       registre des modèles, tête logistique one-vs-rest
+├── experiments.py  CV hors-fold, réglage de C, entraînement + prédiction du test
+├── evaluate.py     PR-AUC, MF1, mF1, acc, P, R ; seuils par tag ; rapport par tag ; bootstrap
 ├── plots.py        graphiques (PNG + SVG)
 └── cli.py          train / predict / evaluate
-tests/              pytest : contraintes, AST, métriques, données
+tests/              pytest : nettoyage, AST, métriques
 ```
 
 ## Tests et qualité
@@ -86,16 +102,3 @@ tests/              pytest : contraintes, AST, métriques, données
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
 ```
-
-## Repères de la littérature (top-20, indicatif)
-
-Données et splits différents, et les articles n'utilisent que l'énoncé. Notre modèle énoncé seul obtient un MF1 top-20 de 0,445 (test) ; le modèle complet 0,533.
-
-| Source | MF1 top-20 |
-|---|---|
-| Athavale et al. 2019, SVM TF-IDF / CNN / humains | 0,347 / 0,373 / 0,427 |
-| Kim et al. 2024, BigBird / XGBoost | 0,428 / 0,431 |
-
-## Limites et pistes
-
-Annotations bruitées (38 % seulement des `trees` sont aussi `graphs`), tags rares instables, une seule solution par problème. Pistes : XGBoost sur TF-IDF après sélection chi², embeddings figés, split temporel.
