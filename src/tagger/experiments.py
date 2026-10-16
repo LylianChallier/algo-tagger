@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 from sklearn.pipeline import Pipeline
 
+from tagger.embeddings import cached_encode
 from tagger.evaluate import compute_metrics, make_scopes, tune_thresholds
 from tagger.models import ModelSpec, build_model
 
@@ -15,6 +16,19 @@ Inputs = pd.DataFrame | np.ndarray
 
 def _rows(X: Inputs, idx: np.ndarray) -> Inputs:
     return X.iloc[idx] if isinstance(X, pd.DataFrame) else X[idx]
+
+
+def split_inputs(
+    spec: ModelSpec, data: pd.DataFrame, train_idx: np.ndarray, test_idx: np.ndarray
+) -> tuple[Inputs, Inputs]:
+    """Entrées (train, test) du modèle : le DataFrame pour un TF-IDF, les embeddings pour BERT."""
+    if spec.uses_bert:
+        E = cached_encode(data["statement"].tolist(), spec.encoder)
+        return E[train_idx], E[test_idx]
+    return (
+        data.iloc[train_idx].reset_index(drop=True),
+        data.iloc[test_idx].reset_index(drop=True),
+    )
 
 
 def cross_val_proba(

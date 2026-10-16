@@ -192,13 +192,16 @@ def plot_split_support(
     names = [tags[k] for k in order]
     y = np.arange(len(names))
     fig, ax = plt.subplots(figsize=(8, 9))
+    rare = n_test < few
     ax.barh(y + 0.2, n_train, 0.4, color=BASE, label="train")
-    ax.barh(y - 0.2, n_test, 0.4, color=[ACCENT if n < few else GREY for n in n_test],
-            label=f"test (orange : moins de {few} positifs)")  # fmt: skip
+    ax.barh(y[~rare] - 0.2, n_test[~rare], 0.4, color=GREY, label="test")
+    ax.barh(y[rare] - 0.2, n_test[rare], 0.4, color=ACCENT,
+            label=f"test, moins de {few} positifs")  # fmt: skip
     ax.set_yticks(y, names)
     ax.set_xscale("log")
     ax.set_xlabel("Nombre de positifs (échelle log)")
     ax.set_title("Positifs par tag après le split 80/20")
+    ax.grid(axis="y", visible=False)
     ax.legend(frameon=False, loc="lower right")
     return fig
 
