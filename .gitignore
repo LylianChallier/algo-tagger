@@ -12,3 +12,4 @@ wheels/
 *dataset/
 *.zip
 models/
+data/embeddings/
