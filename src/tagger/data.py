@@ -72,15 +72,6 @@ def _parses(code: str) -> bool:
     return True
 
 
-def normalize_code(code: str | None) -> str:
-    """Rend le code parsable en Python 3 quand c'est possible."""
-    code = code or ""
-    if _parses(code):
-        return code
-    converted = python2_to_3(code)
-    return converted if _parses(converted) else code
-
-
 RAW_COLUMNS = [
     "src_uid", "prob_desc_description", "prob_desc_input_spec", "prob_desc_output_spec",
     "prob_desc_notes", "prob_desc_time_limit", "prob_desc_memory_limit",
