@@ -154,7 +154,7 @@ def plot_top_tokens(model, tags: list[str], k: int = 8) -> plt.Figure:
         ax.set_title(tag, fontsize=10)
         ax.tick_params(axis="y", labelsize=8)
     fig.suptitle(
-        "Features les plus discriminantes par tag (coefficient LR ; [sta] énoncé, [inp]/[out] specs, [cod] code, [ast] AST)",
+        "Features les plus discriminantes par tag (coefficient LR ; [sta] énoncé, [inp]/[out] specs, [cod] identifiants du code, [ast] structure de l'AST)",
         fontweight="bold",
     )
     fig.tight_layout()
