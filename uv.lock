@@ -1311,6 +1311,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "iterative-stratification" },
+    { name = "joblib" },
     { name = "matplotlib" },
     { name = "numpy" },
     { name = "pandas" },
@@ -1330,6 +1331,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "iterative-stratification", specifier = ">=0.1.9" },
+    { name = "joblib", specifier = ">=1.4.0" },
     { name = "matplotlib", specifier = ">=3.11.2" },
     { name = "numpy", specifier = ">=2.5.4" },
     { name = "pandas", specifier = ">=3.0.6" },

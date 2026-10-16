@@ -5,6 +5,7 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "joblib>=1.4.0",
     "iterative-stratification>=0.1.9",
     "matplotlib>=3.11.2",
     "numpy>=2.5.4",
@@ -14,6 +15,9 @@ dependencies = [
     "seaborn>=0.13.2",
     "typer>=0.27.3",
 ]
+
+[project.scripts]
+tagger = "tagger.cli:app"
 
 [build-system]
 requires = ["hatchling"]
@@ -28,3 +32,7 @@ dev = [
     "pytest>=9.1.1",
     "ruff>=0.17.0",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# typer déclare ses options en valeurs par défaut
+"src/tagger/cli.py" = ["B008"]

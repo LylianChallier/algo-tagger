@@ -170,3 +170,111 @@ def plot_literature(ours: dict[str, float], literature: dict[str, float]) -> plt
     ax.set_title("Repères de la littérature (données et splits différents)")
     ax.set_xlim(0, max(items.values()) + 0.08)
     return fig
+
+
+# ---------- Exploration des données ----------
+
+
+def _tag_counts(df: pd.DataFrame) -> pd.Series:
+    return df["tags"].explode().dropna().value_counts()
+
+
+def plot_tag_distribution(df: pd.DataFrame) -> plt.Figure:
+    """Fréquence des tags (échelle log), les 8 tags du sujet en évidence."""
+    counts = _tag_counts(df).sort_values()
+    fig, ax = plt.subplots(figsize=(8, 9))
+    ax.barh(
+        counts.index,
+        counts.values,
+        color=[ACCENT if t in SUBJECT_TAGS else BASE for t in counts.index],
+    )
+    ax.set_xscale("log")
+    ax.set_xlabel("Nombre de problèmes (échelle log)")
+    ax.set_title("Distribution des tags (orange : tags du sujet)")
+    return fig
+
+
+def plot_n_tags(df: pd.DataFrame) -> plt.Figure:
+    """Nombre de tags par problème."""
+    fig, ax = plt.subplots(figsize=(6, 4))
+    sns.countplot(x=df["tags"].str.len(), color=BASE, ax=ax)
+    ax.set_xlabel("Nombre de tags")
+    ax.set_ylabel("Nombre de problèmes")
+    ax.set_title("Nombre de tags par problème")
+    return fig
+
+
+def plot_cooccurrence(df: pd.DataFrame, top: int = 20) -> plt.Figure:
+    """Heatmap de P(B | A) sur les `top` tags les plus fréquents."""
+    names = list(_tag_counts(df).index[:top])
+    Y = np.array([[t in tags for t in names] for tags in df["tags"]], dtype=int)
+    co = Y.T @ Y
+    cond = pd.DataFrame(co / np.diag(co)[:, None], index=names, columns=names)
+    fig, ax = plt.subplots(figsize=(10, 8))
+    sns.heatmap(
+        cond,
+        cmap="Blues",
+        vmin=0,
+        vmax=1,
+        annot=True,
+        fmt=".2f",
+        annot_kws={"size": 6},
+        ax=ax,
+    )
+    ax.set_xlabel("B")
+    ax.set_ylabel("A")
+    ax.set_title(f"Co-occurrence des tags : P(B | A), top-{top}")
+    return fig
+
+
+def plot_difficulty_by_tag(df: pd.DataFrame) -> plt.Figure:
+    """Boxplot de la difficulté pour chaque tag du sujet."""
+    d = df.explode("tags").reset_index(drop=True)
+    d = d[d["tags"].isin(SUBJECT_TAGS)]
+    order = d.groupby("tags")["difficulty"].median().sort_values().index
+    fig, ax = plt.subplots(figsize=(7, 5))
+    sns.boxplot(
+        data=d, y="tags", x="difficulty", order=order, color=ACCENT, fliersize=2, ax=ax
+    )
+    ax.set_xlabel("Difficulté Codeforces")
+    ax.set_ylabel("")
+    ax.set_title("Difficulté par tag (8 tags du sujet)")
+    return fig
+
+
+def plot_lengths(df: pd.DataFrame) -> plt.Figure:
+    """Longueur (log10 du nombre de caractères) des énoncés et du code."""
+    fig, ax = plt.subplots(figsize=(7, 4))
+    for col, label, color in (
+        ("statement", "énoncé", BASE),
+        ("source_code_raw", "code", ACCENT),
+    ):
+        sns.histplot(
+            np.log10(df[col].fillna("").str.len() + 1),
+            bins=40,
+            color=color,
+            alpha=0.6,
+            label=label,
+            ax=ax,
+        )
+    ax.set_xlabel("log10(nombre de caractères)")
+    ax.set_ylabel("Nombre de problèmes")
+    ax.set_title("Longueur des énoncés et du code")
+    ax.legend(frameon=False)
+    return fig
+
+
+def plot_python_versions(df: pd.DataFrame) -> plt.Figure:
+    """Répartition par langage et part de Python 2."""
+    counts = df["lang"].value_counts()
+    py2 = df["lang"].str.contains("2").mean()
+    fig, ax = plt.subplots(figsize=(6, 4))
+    ax.bar(
+        counts.index,
+        counts.values,
+        color=[ACCENT if "2" in n else BASE for n in counts.index],
+    )
+    ax.set_ylabel("Nombre de problèmes")
+    ax.set_title(f"Langages des solutions ({py2:.0%} de Python 2)")
+    ax.tick_params(axis="x", rotation=20)
+    return fig

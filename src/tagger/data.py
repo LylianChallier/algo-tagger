@@ -13,6 +13,7 @@ from iterstrat.ml_stratifiers import (
     MultilabelStratifiedKFold,
     MultilabelStratifiedShuffleSplit,
 )
+from joblib import Parallel, delayed
 
 from tagger.features import constraint_tokens
 
@@ -80,14 +81,39 @@ def normalize_code(code: str | None) -> str:
     return converted if _parses(converted) else code
 
 
-def load_dataset(data_dir: str | Path = DATA_DIR) -> pd.DataFrame:
-    """Charge tous les sample_*.json dans un DataFrame prêt pour les features."""
-    rows = [
-        json.loads(p.read_text()) for p in sorted(Path(data_dir).glob("sample_*.json"))
-    ]
-    df = pd.DataFrame(rows)
+RAW_COLUMNS = [
+    "src_uid", "prob_desc_description", "prob_desc_input_spec", "prob_desc_output_spec",
+    "prob_desc_notes", "prob_desc_time_limit", "prob_desc_memory_limit",
+    "source_code", "difficulty", "tags",
+]  # fmt: skip
+# en dessous, lancer des processus coûte plus cher que la conversion elle-même
+_PARALLEL_MIN = 16
+
+
+def normalize_codes(codes: list[str | None]) -> list[str]:
+    """Normalise une liste de codes ; les conversions 2to3, lentes, sont parallélisées."""
+    codes = [c or "" for c in codes]
+    broken = [i for i, c in enumerate(codes) if not _parses(c)]
+    if len(broken) >= _PARALLEL_MIN:
+        converted = Parallel(n_jobs=-1)(delayed(python2_to_3)(codes[i]) for i in broken)
+    else:
+        converted = [python2_to_3(codes[i]) for i in broken]
+    out = list(codes)
+    for i, new_code in zip(broken, converted):
+        if _parses(new_code):
+            out[i] = new_code
+    return out
+
+
+def frame_from_records(rows: list[dict]) -> pd.DataFrame:
+    """Construit le DataFrame de features à partir de dictionnaires au format du jeu de données.
+
+    Les champs absents (tags, difficulté...) sont tolérés : utile pour prédire
+    sur un problème nouveau.
+    """
+    df = pd.DataFrame(rows).reindex(columns=[*RAW_COLUMNS, "lang"])
     df["source_code_raw"] = df["source_code"]
-    df["source_code"] = df["source_code_raw"].map(normalize_code)
+    df["source_code"] = normalize_codes(df["source_code_raw"].tolist())
     # les contraintes se lisent dans le LaTeX brut, avant nettoyage
     df["constraints"] = [
         constraint_tokens(spec, tl, ml)
@@ -110,14 +136,32 @@ def load_dataset(data_dir: str | Path = DATA_DIR) -> pd.DataFrame:
     return df
 
 
-def binarize_tags(df: pd.DataFrame) -> tuple[np.ndarray, list[str]]:
-    """Matrice binaire (n, K) des tags et liste ordonnée des noms."""
-    tags = sorted({t for ts in df["tags"] for t in ts})
+def read_records(data_dir: str | Path) -> list[dict]:
+    """Lit tous les sample_*.json d'un dossier."""
+    return [
+        json.loads(p.read_text()) for p in sorted(Path(data_dir).glob("sample_*.json"))
+    ]
+
+
+def load_dataset(data_dir: str | Path = DATA_DIR) -> pd.DataFrame:
+    """Charge tous les sample_*.json dans un DataFrame prêt pour les features."""
+    return frame_from_records(read_records(data_dir))
+
+
+def binarize_tags(
+    df: pd.DataFrame, tags: list[str] | None = None
+) -> tuple[np.ndarray, list[str]]:
+    """Matrice binaire (n, K) des tags et liste ordonnée des noms.
+
+    `tags` impose le vocabulaire (celui du modèle) ; les tags inconnus sont ignorés.
+    """
+    tags = tags or sorted({t for ts in df["tags"] for t in ts})
     index = {t: i for i, t in enumerate(tags)}
     Y = np.zeros((len(df), len(tags)), dtype=int)
     for row, ts in enumerate(df["tags"]):
         for t in ts:
-            Y[row, index[t]] = 1
+            if t in index:
+                Y[row, index[t]] = 1
     return Y, tags
 
 
