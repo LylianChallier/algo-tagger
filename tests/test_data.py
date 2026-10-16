@@ -1,8 +1,16 @@
 import ast
+import json
 
 import pandas as pd
 
-from tagger.data import binarize_tags, clean_latex, frame_from_records, normalize_codes
+from tagger.data import (
+    binarize_tags,
+    clean_latex,
+    frame_from_records,
+    normalize_codes,
+    read_ids,
+    read_records,
+)
 
 
 def test_clean_latex():
@@ -30,3 +38,14 @@ def test_frame_tolerates_missing_fields():
         [{"prob_desc_description": "hello", "source_code": "print(1)"}]
     )
     assert df["tags"].iloc[0] == [] and df["statement"].iloc[0] == "hello"
+
+
+def test_read_records_by_ids(tmp_path):
+    for i, uid in enumerate(["aaa", "bbb", "ccc"]):
+        (tmp_path / f"sample_{i}.json").write_text(json.dumps({"src_uid": uid}))
+    ids_file = tmp_path / "ids.txt"
+    # un src_uid et un nom de fichier, avec une ligne vide
+    ids_file.write_text("aaa\nsample_2.json\n\n")
+    ids = read_ids(ids_file)
+    assert [r["src_uid"] for r in read_records(tmp_path, ids)] == ["aaa", "ccc"]
+    assert [r["src_uid"] for r in read_records(tmp_path, ids, exclude=True)] == ["bbb"]

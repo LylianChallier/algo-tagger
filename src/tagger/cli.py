@@ -6,6 +6,7 @@ from pathlib import Path
 
 import joblib
 import numpy as np
+import pandas as pd
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -16,6 +17,7 @@ from tagger.data import (
     binarize_tags,
     cv_folds,
     frame_from_records,
+    read_ids,
     read_records,
     split_train_test,
 )
@@ -54,18 +56,33 @@ def _predict(bundle: dict, records: list[dict]) -> tuple:
     return df, P, P >= bundle["thresholds"]
 
 
+TEST_IDS_HELP = (
+    "Fichier listant le test, un identifiant par ligne (src_uid ou sample_<i>.json)."
+)
+
+
 @app.command()
 def train(
     data_dir: Path = typer.Option(DATA_DIR, help="Dossier des sample_*.json."),
+    test_ids: Path = typer.Option(SPLIT_PATH, help=TEST_IDS_HELP),
     output: Path = typer.Option(MODEL_PATH, help="Fichier du modèle sauvegardé."),
     n_splits: int = typer.Option(5, help="Nombre de folds pour régler les seuils."),
 ) -> None:
-    """Entraîne le modèle retenu sur les 80 % hors test, règle les seuils par CV, sauvegarde."""
+    """Entraîne le modèle retenu sur tout ce qui n'est pas dans le test, règle les seuils par CV."""
     start = time.perf_counter()
-    df = add_code_columns(frame_from_records(read_records(data_dir)))
-    Y, tags = binarize_tags(df)
-    train_idx, _ = split_train_test(df, Y)
-    train_df, Y_train = df.iloc[train_idx].reset_index(drop=True), Y[train_idx]
+    if not test_ids.exists():
+        if test_ids != SPLIT_PATH:
+            console.print(f"[red]Fichier introuvable : {test_ids}[/red]")
+            raise typer.Exit(1)
+        # premier lancement : on tire le test figé (20 %, stratifié) et on l'écrit
+        df = frame_from_records(read_records(data_dir))
+        split_train_test(df, binarize_tags(df)[0], SPLIT_PATH)
+    records = read_records(data_dir, read_ids(test_ids), exclude=True)
+    if not records:
+        console.print("[red]Aucun problème d'entraînement trouvé.[/red]")
+        raise typer.Exit(1)
+    train_df = add_code_columns(frame_from_records(records))
+    Y_train, tags = binarize_tags(train_df)
     spec = MODELS[FINAL_MODEL]
     # seuils réglés sur les probabilités hors-fold, jamais sur des lignes déjà vues
     P_oof = cross_val_proba(spec, train_df, Y_train, list(cv_folds(Y_train, n_splits)))
@@ -78,13 +95,15 @@ def train(
             # top-20 figé sur les fréquences du train, pas sur le jeu évalué
             "scopes": make_scopes(Y_train, tags),
             "name": FINAL_MODEL,
+            # pour détecter une évaluation sur des problèmes vus à l'entraînement
+            "train_uids": set(train_df["src_uid"]),
         },
         output,
         compress=3,
     )
     console.print(
         f"Modèle sauvegardé dans [bold]{output}[/bold] "
-        f"({len(train_df)} problèmes, {time.perf_counter() - start:.0f} s)"
+        f"({len(train_df)} problèmes, {n_splits} folds, {time.perf_counter() - start:.0f} s)"
     )
 
 
@@ -117,43 +136,8 @@ def predict(
     console.print(table)
 
 
-@app.command()
-def evaluate(
-    folder: Path = typer.Argument(
-        ..., exists=True, file_okay=False, help="Dossier de sample_*.json."
-    ),
-    model_path: Path = typer.Option(MODEL_PATH, "--model"),
-    only_test: bool = typer.Option(
-        True,
-        help="Ne garder que les problèmes du test figé s'il y en a dans le dossier.",
-    ),
-    per_tag: bool = typer.Option(True, help="Afficher le rapport par tag."),
-) -> None:
-    """PR-AUC, MF1, mF1, accuracy, précision et rappel (37 tags et top-20), puis rapport par tag."""
-    start = time.perf_counter()
-    bundle = _load_bundle(model_path)
-    records = read_records(folder)
-    if only_test and SPLIT_PATH.exists():
-        test_uids = set(SPLIT_PATH.read_text().split())
-        held_out = [r for r in records if r.get("src_uid") in test_uids]
-        if held_out:
-            records = held_out
-        else:
-            console.print(
-                "[yellow]Aucun problème du test figé dans ce dossier : tout est évalué.[/yellow]"
-            )
-    if not records:
-        console.print("[red]Aucun fichier sample_*.json trouvé.[/red]")
-        raise typer.Exit(1)
-
-    df, P, _ = _predict(bundle, records)
-    tags = bundle["tags"]
-    Y, _ = binarize_tags(df, tags)
-    metrics = metrics_table(
-        compute_metrics(Y, P, bundle["thresholds"], bundle["scopes"])
-    )
-
-    table = Table(title=f"Métriques sur {len(df)} problèmes ({bundle['name']})")
+def _print_metrics(metrics: pd.DataFrame, title: str) -> None:
+    table = Table(title=title)
     table.add_column("périmètre")
     for name in metrics.columns:
         table.add_column(name, justify="right")
@@ -161,17 +145,73 @@ def evaluate(
         table.add_row(scope, *(f"{v:.3f}" for v in row))
     console.print(table)
 
+
+def _print_report(report: pd.DataFrame) -> None:
+    table = Table(title="Rapport par tag")
+    for col in report.columns:
+        table.add_column(col, justify="left" if col == "tag" else "right")
+    for _, row in report.iterrows():
+        table.add_row(
+            row["tag"],
+            *(f"{v:.2f}" if isinstance(v, float) else str(v) for v in row.iloc[1:]),
+        )
+    console.print(table)
+
+
+def _predictions_frame(
+    df: pd.DataFrame, P: np.ndarray, pred: np.ndarray, tags: list[str]
+) -> pd.DataFrame:
+    """Une ligne par problème : vrais tags, tags prédits, puis une probabilité par tag."""
+    out = pd.DataFrame({
+        "src_uid": df["src_uid"],
+        "true_tags": ["|".join(sorted(t)) for t in df["tags"]],
+        "predicted_tags": ["|".join(tags[k] for k in np.flatnonzero(row)) for row in pred],
+    })  # fmt: skip
+    return pd.concat([out, pd.DataFrame(P.round(4), columns=tags)], axis=1)
+
+
+@app.command()
+def evaluate(
+    folder: Path = typer.Argument(
+        ..., exists=True, file_okay=False, help="Dossier de sample_*.json."
+    ),
+    test_ids: Path = typer.Argument(SPLIT_PATH, exists=True, help=TEST_IDS_HELP),
+    model_path: Path = typer.Option(MODEL_PATH, "--model"),
+    all_files: bool = typer.Option(
+        False, "--all", help="Ignorer la liste et évaluer tout le dossier."
+    ),
+    predictions: Path | None = typer.Option(
+        None, help="CSV où écrire les prédictions de chaque problème."
+    ),
+    per_tag: bool = typer.Option(True, help="Afficher le rapport par tag."),
+) -> None:
+    """Prédit les problèmes du test puis affiche PR-AUC, MF1, mF1, acc, P, R et le rapport par tag."""
+    start = time.perf_counter()
+    bundle = _load_bundle(model_path)
+    records = read_records(folder, None if all_files else read_ids(test_ids))
+    if not records:
+        console.print(f"[red]Aucun problème de {test_ids} trouvé dans {folder}.[/red]")
+        raise typer.Exit(1)
+    seen = sum(r.get("src_uid") in bundle["train_uids"] for r in records)
+    if seen:
+        console.print(
+            f"[yellow]Attention : {seen} problèmes évalués ont servi à l'entraînement.[/yellow]"
+        )
+
+    df, P, pred = _predict(bundle, records)
+    tags = bundle["tags"]
+    if predictions is not None:
+        predictions.parent.mkdir(parents=True, exist_ok=True)
+        _predictions_frame(df, P, pred, tags).to_csv(predictions, index=False)
+        console.print(f"Prédictions écrites dans [bold]{predictions}[/bold]")
+
+    Y, _ = binarize_tags(df, tags)
+    metrics = compute_metrics(Y, P, bundle["thresholds"], bundle["scopes"])
+    _print_metrics(
+        metrics_table(metrics), f"Métriques sur {len(df)} problèmes ({bundle['name']})"
+    )
     if per_tag:
-        report = per_tag_report(Y, P, bundle["thresholds"], tags)
-        detail = Table(title="Rapport par tag")
-        for col in report.columns:
-            detail.add_column(col, justify="left" if col == "tag" else "right")
-        for _, row in report.iterrows():
-            detail.add_row(
-                row["tag"],
-                *(f"{v:.2f}" if isinstance(v, float) else str(v) for v in row.iloc[1:]),
-            )
-        console.print(detail)
+        _print_report(per_tag_report(Y, P, bundle["thresholds"], tags))
     console.print(f"Durée : {time.perf_counter() - start:.1f} s")
 
 

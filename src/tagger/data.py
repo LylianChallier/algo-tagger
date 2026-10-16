@@ -115,11 +115,32 @@ def frame_from_records(rows: list[dict]) -> pd.DataFrame:
     return df
 
 
-def read_records(data_dir: str | Path) -> list[dict]:
-    """Lit tous les sample_*.json d'un dossier."""
-    return [
-        json.loads(p.read_text()) for p in sorted(Path(data_dir).glob("sample_*.json"))
-    ]
+def read_ids(path: str | Path) -> set[str]:
+    """Identifiants listés dans un fichier, un par ligne : src_uid ou nom de fichier.
+
+    `sample_12.json` et `sample_12` désignent le même problème.
+    """
+    lines = Path(path).read_text().splitlines()
+    return {Path(line.strip()).stem for line in lines if line.strip()}
+
+
+def read_records(
+    data_dir: str | Path, ids: set[str] | None = None, exclude: bool = False
+) -> list[dict]:
+    """Lit les sample_*.json d'un dossier.
+
+    Avec `ids`, ne garde que les problèmes dont le src_uid ou le nom de fichier
+    est listé (ou, si `exclude`, ceux qui ne le sont pas : c'est le train).
+    """
+    records = []
+    for path in sorted(Path(data_dir).glob("sample_*.json")):
+        record = json.loads(path.read_text())
+        if ids is not None:
+            listed = path.stem in ids or record.get("src_uid") in ids
+            if listed == exclude:
+                continue
+        records.append(record)
+    return records
 
 
 def load_dataset(data_dir: str | Path = DATA_DIR) -> pd.DataFrame:

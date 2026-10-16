@@ -64,15 +64,22 @@ Les données ne sont pas versionnées : placer les `sample_*.json` dans `code_cl
 
 ## Utilisation (CLI)
 
-La CLI sert le modèle retenu (`statement+code+specs`).
+La CLI sert le modèle retenu (`statement+code+specs`). Le test est décrit par un fichier texte, un identifiant par ligne (`src_uid` ou nom de fichier `sample_<i>.json`) ; par défaut, le test figé `data/splits/test_ids.txt`.
 
 ```bash
-uv run tagger train                                  # ~20 s : CV pour les seuils, ajustement, models/tagger.joblib
-uv run tagger predict fichier.json                   # tags prédits + probabilités
-uv run tagger evaluate code_classification_dataset   # 6 métriques x (37 tags, top-20) + rapport par tag
+uv run tagger train                                   # ~20 s : entraîne sur tout ce qui n'est pas dans le test
+uv run tagger predict fichier.json                    # tags prédits + probabilités d'un problème
+uv run tagger evaluate code_classification_dataset    # prédit le test figé, 6 métriques x (37 tags, top-20) + rapport par tag
 ```
 
-`evaluate` ne garde que les problèmes du test figé (`data/splits/test_ids.txt`) s'il y en a dans le dossier ; sinon il évalue tout le dossier. Mesuré : `predict` ≈ 1 s, `evaluate` sur les 1 015 problèmes du test ≈ 4 s.
+Avec un autre jeu de test :
+
+```bash
+uv run tagger train --test-ids mon_test.txt
+uv run tagger evaluate code_classification_dataset mon_test.txt --predictions reports/predictions.csv
+```
+
+`--predictions` écrit un CSV (vrais tags, tags prédits, probabilité de chaque tag). `evaluate` prévient si des problèmes évalués ont servi à l'entraînement ; `--all` évalue tout le dossier. Mesuré : `predict` ≈ 1 s, `evaluate` sur les 1 015 problèmes du test ≈ 4 s.
 
 ## Reproduire
 
