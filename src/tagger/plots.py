@@ -9,10 +9,15 @@ import seaborn as sns
 from sklearn.metrics import average_precision_score, precision_recall_curve
 
 from tagger.evaluate import METRIC_NAMES, SUBJECT_TAGS
-from tagger.models import top_tokens
+from tagger.models import MODELS, top_tokens
 
 FIG_DIR = Path(__file__).resolve().parents[2] / "reports" / "figures"
 BASE, ACCENT, GREY = "#2E6F95", "#D1603D", "#9AA5B1"
+# famille TF-IDF en bleus (plus foncé = plus de sources), famille BERT en oranges
+MODEL_COLORS = {
+    "statement": "#A9CCE3", "code": "#5DADE2", "statement+code": "#2E6F95",
+    "statement+code+specs": "#1B3A57", "bert": "#F0B27A", "sbert": ACCENT,
+}  # fmt: skip
 
 
 def set_style() -> None:
@@ -95,10 +100,9 @@ def plot_pr_curves(Y: np.ndarray, P: np.ndarray, tags: list[str]) -> plt.Figure:
 def plot_model_comparison(results: pd.DataFrame) -> plt.Figure:
     """Barres groupées : une couleur par modèle, un panneau par périmètre.
 
-    `results` : une ligne par modèle, colonnes "<périmètre>_<métrique>".
+    `results` : une ligne par modèle (clé de MODELS), colonnes "<périmètre>_<métrique>".
     """
     scopes = {"all": "37 tags", "top20": "top-20"}
-    palette = sns.color_palette("crest", len(results))
     fig, axes = plt.subplots(1, 2, figsize=(15, 4.8), sharey=True)
     width = 0.8 / len(results)
     x = np.arange(len(METRIC_NAMES))
@@ -108,8 +112,8 @@ def plot_model_comparison(results: pd.DataFrame) -> plt.Figure:
                 x + i * width,
                 [row[f"{scope}_{m}"] for m in METRIC_NAMES],
                 width,
-                label=name,
-                color=palette[i],
+                label=MODELS[name].label,
+                color=MODEL_COLORS.get(name, GREY),
             )
         ax.set_xticks(x + width * (len(results) - 1) / 2, METRIC_NAMES)
         ax.set_title(title)
