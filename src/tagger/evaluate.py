@@ -1,14 +1,9 @@
-"""Métriques, seuils par tag et historique des expériences."""
-
-import json
-import time
-from pathlib import Path
+"""Métriques multi-label, seuils par tag, rapport par tag et intervalles bootstrap."""
 
 import numpy as np
 import pandas as pd
 from sklearn.metrics import average_precision_score
 
-HISTORY_PATH = Path(__file__).resolve().parents[2] / "reports" / "metrics_history.jsonl"
 SUBJECT_TAGS = [
     "math", "graphs", "strings", "number theory",
     "trees", "geometry", "games", "probabilities",
@@ -43,37 +38,56 @@ def tune_thresholds(
 
 
 def make_scopes(Y: np.ndarray, tags: list[str]) -> dict[str, list[int]]:
-    """Périmètres de rapport : 37 tags, top-20 (par fréquence), 8 tags du sujet."""
+    """Périmètres de rapport : les 37 tags et le top-20 (par fréquence dans `Y`)."""
     top20 = np.argsort(-Y.sum(axis=0))[:20]
-    return {
-        "all": list(range(len(tags))),
-        "top20": sorted(top20.tolist()),
-        "subject": [tags.index(t) for t in SUBJECT_TAGS],
-    }
+    return {"all": list(range(len(tags))), "top20": sorted(top20.tolist())}
+
+
+# Ordre d'affichage des métriques
+METRIC_NAMES = ["PRAUC", "MF1", "mF1", "acc", "P", "R"]
 
 
 def compute_metrics(
     Y: np.ndarray, P: np.ndarray, thresholds: np.ndarray, scopes: dict[str, list[int]]
 ) -> dict[str, float]:
-    """MF1, mF1 (micro) et PR-AUC macro pour chaque périmètre."""
+    """Les six métriques de METRIC_NAMES pour chaque périmètre, clés "<périmètre>_<métrique>".
+
+    - PRAUC : average precision de chaque tag, moyennée (macro).
+    - MF1 / mF1 : F1 macro / micro.
+    - P, R : précision et rappel macro.
+    - acc : accuracy multi-label au sens de Jaccard, moyenne sur les problèmes de
+      |Y_i ∩ Ŷ_i| / |Y_i ∪ Ŷ_i| (vaut 1 si les deux ensembles sont vides).
+    """
     pred = P >= thresholds
     out: dict[str, float] = {}
     for scope, idx in scopes.items():
         idx = [k for k in idx if Y[:, k].sum() > 0]  # un tag sans positif n'a pas de F1
-        y, p, yhat = Y[:, idx], P[:, idx], pred[:, idx]
-        tp = (yhat & (y == 1)).sum(axis=0)
-        fp = (yhat & (y == 0)).sum(axis=0)
-        fn = (~yhat & (y == 1)).sum(axis=0)
-        out[f"{scope}_MF1"] = float(
-            np.mean([f1_from_counts(*c) for c in zip(tp, fp, fn)])
-        )
-        out[f"{scope}_mF1"] = f1_from_counts(tp.sum(), fp.sum(), fn.sum())
-        out[f"{scope}_PRAUC"] = float(
-            np.mean(
-                [average_precision_score(y[:, j], p[:, j]) for j in range(len(idx))]
-            )
-        )
+        y, p, yhat = Y[:, idx] == 1, P[:, idx], pred[:, idx]
+        tp = (yhat & y).sum(axis=0)
+        fp = (yhat & ~y).sum(axis=0)
+        fn = (~yhat & y).sum(axis=0)
+        inter, union = (yhat & y).sum(axis=1), (yhat | y).sum(axis=1)
+        out |= {
+            f"{scope}_PRAUC": float(
+                np.mean([average_precision_score(y[:, j], p[:, j]) for j in range(len(idx))])
+            ),
+            f"{scope}_MF1": float(np.mean([f1_from_counts(*c) for c in zip(tp, fp, fn)])),
+            f"{scope}_mF1": f1_from_counts(tp.sum(), fp.sum(), fn.sum()),
+            f"{scope}_acc": float(np.mean(np.where(union > 0, inter / np.maximum(union, 1), 1.0))),
+            f"{scope}_P": float(np.mean(np.where(tp + fp > 0, tp / np.maximum(tp + fp, 1), 0.0))),
+            f"{scope}_R": float(np.mean(tp / (tp + fn))),
+        }  # fmt: skip
     return out
+
+
+def metrics_table(metrics: dict[str, float]) -> pd.DataFrame:
+    """Dictionnaire de compute_metrics -> tableau (périmètre x métrique)."""
+    scopes = list(dict.fromkeys(k.split("_", 1)[0] for k in metrics))
+    return pd.DataFrame(
+        [[metrics[f"{s}_{m}"] for m in METRIC_NAMES] for s in scopes],
+        index=scopes,
+        columns=METRIC_NAMES,
+    )
 
 
 def per_tag_report(
@@ -96,28 +110,6 @@ def per_tag_report(
             "support": int(Y[:, k].sum()),
         })  # fmt: skip
     return pd.DataFrame(rows).sort_values("f1", ascending=False).reset_index(drop=True)
-
-
-def log_run(
-    name: str, metrics: dict, info: dict | None = None, path: Path = HISTORY_PATH
-) -> None:
-    """Ajoute une ligne à l'historique (JSON lines)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    record = {
-        "name": name,
-        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-        **(info or {}),
-        **metrics,
-    }
-    with path.open("a") as f:
-        f.write(json.dumps(record) + "\n")
-
-
-def load_history(path: Path = HISTORY_PATH) -> pd.DataFrame:
-    """Historique sous forme de DataFrame (vide si aucune expérience n'a tourné)."""
-    if not path.exists():
-        return pd.DataFrame()
-    return pd.read_json(path, lines=True)
 
 
 def bootstrap_ci(

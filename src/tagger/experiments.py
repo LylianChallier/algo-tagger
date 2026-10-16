@@ -1,90 +1,77 @@
-"""Expériences successives (ajout progressif de features) et leur historique."""
+"""Protocole commun aux cinq modèles : CV sur le train, seuils hors-fold, mesure sur le test."""
+
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from sklearn.pipeline import Pipeline
 
-from tagger.data import cv_folds
-from tagger.evaluate import (
-    HISTORY_PATH,
-    compute_metrics,
-    log_run,
-    make_scopes,
-    tune_thresholds,
-)
-from tagger.models import build_model
+from tagger.evaluate import compute_metrics, make_scopes, tune_thresholds
+from tagger.models import ModelSpec, build_model
 
-_CODE_BASE = {"statement": 1.0, "code": 1.0, "ast": 1.0}
-# spécifications d'entrée/sortie et notes : texte plus court et plus répétitif, poids réduit
-_SPECS = {**_CODE_BASE, "input_spec": 0.5, "output_spec": 0.5, "notes": 0.5}
-_CONSTRAINTS = {**_SPECS, "constraints": 0.5}
+# Entrée d'un modèle : DataFrame (TF-IDF) ou matrice d'embeddings (BERT)
+Inputs = pd.DataFrame | np.ndarray
 
 
-def make_config(
-    specs: bool = True, constraints: bool = False, difficulty: bool = True
-) -> dict:
-    """Configuration de features : énoncé + code + AST, plus des blocs optionnels."""
-    weights = dict(_CODE_BASE)
-    if specs:
-        weights |= {k: v for k, v in _SPECS.items() if k not in _CODE_BASE}
-    if constraints:
-        weights["constraints"] = _CONSTRAINTS["constraints"]
-    return {"weights": weights, "use_difficulty": difficulty}
+def _rows(X: Inputs, idx: np.ndarray) -> Inputs:
+    return X.iloc[idx] if isinstance(X, pd.DataFrame) else X[idx]
 
 
-# Chaque ligne ajoute une source de features à la précédente.
-EXPERIMENTS: dict[str, dict] = {
-    "statement": {"weights": {"statement": 1.0}, "use_difficulty": False},
-    "+code": {"weights": {"statement": 1.0, "code": 1.0}, "use_difficulty": False},
-    "+ast": {
-        "weights": {"statement": 1.0, "code": 1.0, "ast": 1.0},
-        "use_difficulty": False,
-    },
-    "+difficulty": {"weights": _CODE_BASE, "use_difficulty": True},
-    "+specs": {"weights": _SPECS, "use_difficulty": True},
-    "+constraints": {"weights": _CONSTRAINTS, "use_difficulty": True},
-}
-
-
-def oof_predict(
-    df: pd.DataFrame, Y: np.ndarray, folds: list, **model_kwargs
+def cross_val_proba(
+    spec: ModelSpec, X: Inputs, Y: np.ndarray, folds: list, C: float | None = None
 ) -> np.ndarray:
     """Probabilités hors-fold : chaque ligne est prédite par un modèle qui ne l'a pas vue."""
     P = np.zeros(Y.shape, dtype=float)
     for tr, va in folds:
-        model = build_model(**model_kwargs).fit(df.iloc[tr], Y[tr])
-        P[va] = model.predict_proba(df.iloc[va])
+        model = build_model(spec, C).fit(_rows(X, tr), Y[tr])
+        P[va] = model.predict_proba(_rows(X, va))
     return P
 
 
-def evaluate_oof(
-    name: str,
-    Y: np.ndarray,
-    P: np.ndarray,
-    tags: list[str],
-    n_splits: int,
-    path=HISTORY_PATH,
-) -> tuple[dict, np.ndarray]:
-    """Seuils par tag + métriques sur les prédictions hors-fold, puis log dans l'historique.
+def tune_C(
+    spec: ModelSpec, X: Inputs, Y: np.ndarray, folds: list, grid: list[float]
+) -> pd.Series:
+    """PR-AUC macro hors-fold (37 tags) pour chaque C de la grille.
 
-    Les seuils sont réglés sur ces mêmes prédictions : MF1 et mF1 sont donc un
-    peu optimistes. La PR-AUC, indépendante du seuil, ne l'est pas.
+    On règle C sur la PR-AUC plutôt que sur le F1 : elle ne dépend pas des
+    seuils, qui seraient sinon réglés et évalués sur les mêmes prédictions.
     """
-    thresholds = tune_thresholds(Y, P)
-    metrics = compute_metrics(Y, P, thresholds, make_scopes(Y, tags))
-    log_run(name, metrics, {"n_splits": n_splits}, path)
-    return metrics, thresholds
+    scopes = {"all": list(range(Y.shape[1]))}
+    scores = {}
+    for C in grid:
+        P = cross_val_proba(spec, X, Y, folds, C)
+        scores[C] = compute_metrics(Y, P, np.full(Y.shape[1], 0.5), scopes)["all_PRAUC"]
+    return pd.Series(scores, name="PR-AUC").rename_axis("C")
 
 
-def run_experiment(
-    name: str,
-    df: pd.DataFrame,
-    Y: np.ndarray,
-    tags: list[str],
-    n_splits: int = 5,
-    path=HISTORY_PATH,
-) -> tuple[dict, np.ndarray, np.ndarray]:
-    """Lance une expérience de EXPERIMENTS en CV. Renvoie (métriques, P_oof, seuils)."""
-    folds = list(cv_folds(Y, n_splits))
-    P = oof_predict(df, Y, folds, **EXPERIMENTS[name])
-    metrics, thresholds = evaluate_oof(name, Y, P, tags, n_splits, path)
-    return metrics, P, thresholds
+@dataclass
+class FitResult:
+    P_oof: np.ndarray  # probabilités hors-fold sur le train
+    thresholds: np.ndarray  # un seuil par tag, réglé sur P_oof
+    model: Pipeline  # ajusté sur tout le train
+    P_test: np.ndarray  # probabilités sur le test
+
+
+def fit_predict(
+    spec: ModelSpec, X_train: Inputs, Y_train: np.ndarray, X_test: Inputs, folds: list
+) -> FitResult:
+    """Seuils réglés hors-fold sur le train, puis modèle ajusté sur tout le train et appliqué au test.
+
+    Le test ne sert à aucun choix : ni C, ni seuils.
+    """
+    P_oof = cross_val_proba(spec, X_train, Y_train, folds)
+    model = build_model(spec).fit(X_train, Y_train)
+    return FitResult(
+        P_oof, tune_thresholds(Y_train, P_oof), model, model.predict_proba(X_test)
+    )
+
+
+def cv_metrics(result: FitResult, Y_train: np.ndarray, tags: list[str]) -> dict:
+    """Métriques hors-fold du train.
+
+    Les seuils sont réglés sur ces mêmes prédictions : MF1, mF1, acc, P et R
+    sont donc un peu optimistes ; la PR-AUC, indépendante du seuil, ne l'est pas.
+    """
+    return compute_metrics(
+        Y_train, result.P_oof, result.thresholds, make_scopes(Y_train, tags)
+    )

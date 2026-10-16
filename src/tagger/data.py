@@ -15,8 +15,6 @@ from iterstrat.ml_stratifiers import (
 )
 from joblib import Parallel, delayed
 
-from tagger.features import constraint_tokens
-
 SEED = 42
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "code_classification_dataset"
@@ -105,19 +103,9 @@ def frame_from_records(rows: list[dict]) -> pd.DataFrame:
     df = pd.DataFrame(rows).reindex(columns=[*RAW_COLUMNS, "lang"])
     df["source_code_raw"] = df["source_code"]
     df["source_code"] = normalize_codes(df["source_code_raw"].tolist())
-    # les contraintes se lisent dans le LaTeX brut, avant nettoyage
-    df["constraints"] = [
-        constraint_tokens(spec, tl, ml)
-        for spec, tl, ml in zip(
-            df["prob_desc_input_spec"],
-            df["prob_desc_time_limit"],
-            df["prob_desc_memory_limit"],
-        )
-    ]
     for col, raw in {
         "input_spec": "prob_desc_input_spec",
         "output_spec": "prob_desc_output_spec",
-        "notes": "prob_desc_notes",
     }.items():
         df[col] = df[raw].map(clean_latex)
     df["statement"] = df["prob_desc_description"].map(clean_latex)

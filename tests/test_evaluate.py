@@ -11,7 +11,7 @@ def test_f1_from_counts():
 def test_perfect_predictions():
     Y = np.array([[1, 0], [0, 1], [1, 1], [0, 0]])
     metrics = compute_metrics(Y, Y.astype(float), np.array([0.5, 0.5]), {"all": [0, 1]})
-    assert metrics["all_MF1"] == metrics["all_mF1"] == metrics["all_PRAUC"] == 1.0
+    assert all(v == 1.0 for v in metrics.values())
 
 
 def test_macro_vs_micro():
@@ -21,6 +21,16 @@ def test_macro_vs_micro():
     m = compute_metrics(Y, P, np.array([0.5, 0.5]), {"all": [0, 1]})
     assert np.isclose(m["all_MF1"], (2 / 3 + 1) / 2)
     assert np.isclose(m["all_mF1"], 2 * 5 / (2 * 5 + 0 + 1))
+    # précision parfaite, rappel 1/2 sur le tag 0 et 1 sur le tag 1
+    assert m["all_P"] == 1.0 and np.isclose(m["all_R"], 0.75)
+
+
+def test_jaccard_accuracy():
+    # ligne 0 : {0, 1} prédit {0} -> 1/2 ; ligne 1 : rien à prédire, rien prédit -> 1
+    Y = np.array([[1, 1], [0, 0], [1, 0]])
+    P = np.array([[0.9, 0.1], [0.1, 0.1], [0.9, 0.9]])
+    m = compute_metrics(Y, P, np.array([0.5, 0.5]), {"all": [0, 1]})
+    assert np.isclose(m["all_acc"], (1 / 2 + 1 + 1 / 2) / 3)
 
 
 def test_threshold_separates_classes():

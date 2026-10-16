@@ -1,16 +1,11 @@
-"""Features : TF-IDF de l'énoncé, TF-IDF du code, tokens AST, difficulté."""
+"""Features : TF-IDF de l'énoncé, des spécifications, du code et des tokens AST."""
 
 import ast
-import math
-import re
 import warnings
 
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.impute import SimpleImputer
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
 
 
 def _called_name(call: ast.Call) -> str | None:
@@ -64,61 +59,6 @@ def ast_tokens(code: str | None) -> str:
     return " ".join(tokens)
 
 
-_MATH = re.compile(r"\$\$\$(.*?)\$\$\$", re.DOTALL)
-_SUBSCRIPT = re.compile(r"_\{[^}]*\}|_\w")
-_SCI = re.compile(r"(\d+)?\*?10\^(\d+)")
-
-
-def _last_name(expr: str) -> str | None:
-    """Dernier identifiant d'une expression, indices retirés : 'x, a_i' -> 'a'."""
-    names = re.findall(r"[A-Za-z]+", _SUBSCRIPT.sub("", expr))
-    return names[-1] if names else None
-
-
-def _bound_label(bound: str) -> str | None:
-    """Ordre de grandeur d'une borne : '2 \\cdot 10^5' -> '1e5', 'n' -> 'n'."""
-    bound = re.sub(r"\\cdot|\\times", "*", bound)
-    bound = re.sub(r"[\s{}~()]", "", bound)
-    if m := _SCI.search(bound):
-        value = int(m.group(1) or 1) * 10 ** int(m.group(2))
-    elif bound.isdigit():
-        value = int(bound)
-    else:
-        return _last_name(bound)
-    return f"1e{math.floor(math.log10(value))}" if value > 0 else None
-
-
-def constraint_tokens(
-    input_spec: str | None,
-    time_limit: str | None = None,
-    memory_limit: str | None = None,
-) -> str:
-    """Tokens des contraintes : '1 \\le n \\le 2 \\cdot 10^5' -> 'BOUND_n_1e5'.
-
-    L'ordre de grandeur de n trahit la complexité attendue (n = 2e5 exclut
-    O(n^2)), donc la famille d'algorithmes. On ajoute le plus grand ordre de
-    grandeur et les limites de temps / mémoire.
-    """
-    tokens: list[str] = []
-    exponents: list[int] = []
-    for expr in _MATH.findall(input_spec if isinstance(input_spec, str) else ""):
-        expr = re.sub(r"\\leq?|<=|&lt;=?|<", r"\\le", expr)
-        parts = expr.split("\\le")
-        if len(parts) < 2:
-            continue
-        var, label = _last_name(parts[-2]), _bound_label(parts[-1])
-        if var and label:
-            tokens.append(f"BOUND_{var}_{label}")
-            if label.startswith("1e"):
-                exponents.append(int(label[2:]))
-    if exponents:
-        tokens.append(f"MAXBOUND_1e{max(exponents)}")
-    for prefix, raw in (("TIME", time_limit), ("MEM", memory_limit)):
-        if isinstance(raw, str) and (m := re.match(r"\s*(\d+(?:\.\d+)?)", raw)):
-            tokens.append(f"{prefix}_{m.group(1)}")
-    return " ".join(tokens)
-
-
 def add_code_columns(df: pd.DataFrame) -> pd.DataFrame:
     """Ajoute la colonne `ast` (calculée une fois, le parsing est coûteux)."""
     out = df.copy()
@@ -126,65 +66,50 @@ def add_code_columns(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def build_features(
-    weights: dict[str, float] | None = None,
-    use_difficulty: bool = False,
-) -> ColumnTransformer:
-    """Assemble les blocs de features ; `weights` pondère chaque bloc.
+# Colonne du DataFrame lue par chaque bloc
+BLOCK_COLUMNS = {
+    "statement": "statement",
+    "input_spec": "input_spec",
+    "output_spec": "output_spec",
+    "code": "source_code",
+    "ast": "ast",
+}
 
-    Blocs : statement, code, ast (+ difficulty). Retirer une clé de `weights`
-    désactive le bloc, ce qui sert aux ablations.
-    """
-    weights = weights or {"statement": 1.0, "code": 1.0, "ast": 1.0}
-    spec_tfidf = {
-        "ngram_range": (1, 2),
-        "min_df": 3,
-        "max_features": 20_000,
-        "sublinear_tf": True,
-        "stop_words": "english",
-    }
-    blocks = {
-        "input_spec": TfidfVectorizer(**spec_tfidf),
-        "output_spec": TfidfVectorizer(**spec_tfidf),
-        "notes": TfidfVectorizer(**spec_tfidf),
-        # tokens déjà normalisés : pas de lowercase ni de découpage
-        "constraints": TfidfVectorizer(
-            token_pattern=r"\S+", lowercase=False, min_df=3, sublinear_tf=True
-        ),
-        "statement": TfidfVectorizer(
-            ngram_range=(1, 2),
-            min_df=3,
-            max_features=50_000,
-            sublinear_tf=True,
-            stop_words="english",
-        ),
+
+def _tfidf(block: str) -> TfidfVectorizer:
+    """Vectoriseur adapté à chaque source de texte."""
+    if block == "code":
         # identifiants et appels de bibliothèque ; la casse porte du sens (Counter, deque)
-        "code": TfidfVectorizer(
+        return TfidfVectorizer(
             token_pattern=r"[A-Za-z_]\w*",
             lowercase=False,
             min_df=3,
             max_features=20_000,
             sublinear_tf=True,
-        ),
-        "ast": TfidfVectorizer(
+        )
+    if block == "ast":
+        # tokens déjà normalisés (For>For, CALL_heappush) : ni minuscules ni découpage
+        return TfidfVectorizer(
             token_pattern=r"\S+", lowercase=False, min_df=3, sublinear_tf=True
-        ),
-    }
-    transformers = [
-        (name, blocks[name], "source_code" if name == "code" else name)
-        for name in weights
-    ]
-    transformer_weights = dict(weights)
+        )
+    # texte en anglais : unigrammes + bigrammes ("shortest path", "modulo 10")
+    return TfidfVectorizer(
+        ngram_range=(1, 2),
+        min_df=3,
+        max_features=50_000 if block == "statement" else 20_000,
+        sublinear_tf=True,
+        stop_words="english",
+    )
 
-    if use_difficulty:
-        # imputation par la médiane + indicateur de valeur manquante, puis standardisation
-        transformers.append((
-            "difficulty",
-            make_pipeline(
-                SimpleImputer(strategy="median", add_indicator=True),
-                StandardScaler(),
-            ),
-            ["difficulty"],
-        ))  # fmt: skip
-        transformer_weights["difficulty"] = 0.3
-    return ColumnTransformer(transformers, transformer_weights=transformer_weights)
+
+def build_features(weights: dict[str, float]) -> ColumnTransformer:
+    """Un TF-IDF par bloc, concaténés ; `weights` donne les blocs et leur poids.
+
+    Chaque TF-IDF sort des lignes de norme L2 égale à 1 : le poids w d'un bloc
+    fixe donc directement sa norme w dans le vecteur concaténé, c'est-à-dire
+    son influence relative face à la pénalité de la LR.
+    """
+    return ColumnTransformer(
+        [(block, _tfidf(block), BLOCK_COLUMNS[block]) for block in weights],
+        transformer_weights=dict(weights),
+    )

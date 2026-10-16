@@ -8,12 +8,11 @@ import pandas as pd
 import seaborn as sns
 from sklearn.metrics import average_precision_score, precision_recall_curve
 
-from tagger.evaluate import SUBJECT_TAGS
+from tagger.evaluate import METRIC_NAMES, SUBJECT_TAGS
 from tagger.models import top_tokens
 
 FIG_DIR = Path(__file__).resolve().parents[2] / "reports" / "figures"
 BASE, ACCENT, GREY = "#2E6F95", "#D1603D", "#9AA5B1"
-METRICS = {"MF1": "MF1 (macro)", "mF1": "mF1 (micro)", "PRAUC": "PR-AUC (macro)"}
 
 
 def set_style() -> None:
@@ -93,44 +92,48 @@ def plot_pr_curves(Y: np.ndarray, P: np.ndarray, tags: list[str]) -> plt.Figure:
     return fig
 
 
-def plot_model_comparison(history: pd.DataFrame, names: list[str]) -> plt.Figure:
-    """MF1, mF1 et PR-AUC (37 tags, CV) pour une sélection de modèles."""
-    rows = (
-        history[history["name"].isin(names)]
-        .drop_duplicates("name", keep="last")
-        .set_index("name")
-        .loc[names]
+def plot_model_comparison(results: pd.DataFrame) -> plt.Figure:
+    """Barres groupées : une couleur par modèle, un panneau par périmètre.
+
+    `results` : une ligne par modèle, colonnes "<périmètre>_<métrique>".
+    """
+    scopes = {"all": "37 tags", "top20": "top-20"}
+    palette = sns.color_palette("crest", len(results))
+    fig, axes = plt.subplots(1, 2, figsize=(15, 4.8), sharey=True)
+    width = 0.8 / len(results)
+    x = np.arange(len(METRIC_NAMES))
+    for ax, (scope, title) in zip(axes, scopes.items()):
+        for i, (name, row) in enumerate(results.iterrows()):
+            ax.bar(
+                x + i * width,
+                [row[f"{scope}_{m}"] for m in METRIC_NAMES],
+                width,
+                label=name,
+                color=palette[i],
+            )
+        ax.set_xticks(x + width * (len(results) - 1) / 2, METRIC_NAMES)
+        ax.set_title(title)
+        ax.set_ylim(0, 1)
+    axes[0].set_ylabel("Score sur le test")
+    axes[1].legend(frameon=False, fontsize=8, loc="upper right")
+    fig.suptitle(
+        "Comparaison des modèles (tête logistique, seuils par tag)", fontweight="bold"
     )
-    fig, ax = plt.subplots(figsize=(8, 4.5))
-    width = 0.8 / len(names)
-    for i, name in enumerate(names):
-        vals = [rows.loc[name, f"all_{m}"] for m in METRICS]
-        ax.bar(np.arange(3) + i * width, vals, width, label=name)
-    ax.set_xticks(np.arange(3) + width * (len(names) - 1) / 2, list(METRICS.values()))
-    ax.set_ylabel("Score (CV hors-fold, 37 tags)")
-    ax.set_title("Comparaison des modèles")
-    ax.legend(frameon=False)
+    fig.tight_layout()
     return fig
 
 
-def plot_ablation(history: pd.DataFrame, names: list[str]) -> plt.Figure:
-    """MF1 après chaque ajout de features, sur les 3 périmètres."""
-    rows = (
-        history[history["name"].isin(names)]
-        .drop_duplicates("name", keep="last")
-        .set_index("name")
-        .loc[names]
-    )
-    fig, ax = plt.subplots(figsize=(9, 4.5))
-    for scope, label in {
-        "all": "37 tags",
-        "top20": "top-20",
-        "subject": "8 tags du sujet",
-    }.items():
-        ax.plot(names, rows[f"{scope}_MF1"], marker="o", lw=2, label=label)
-    ax.set_ylabel("MF1 (CV hors-fold)")
-    ax.set_title("Ablation : ajout successif de sources de features")
-    ax.legend(frameon=False)
+def plot_per_tag_heatmap(prauc: pd.DataFrame, support: pd.Series) -> plt.Figure:
+    """PR-AUC par tag (lignes, triées par support) et par modèle (colonnes)."""
+    order = support.sort_values(ascending=False).index
+    data = prauc.loc[order]
+    data.index = [f"{t} (n={support[t]})" for t in order]
+    fig, ax = plt.subplots(figsize=(9, 12))
+    sns.heatmap(data, cmap="Blues", vmin=0, vmax=1, annot=True, fmt=".2f",
+                annot_kws={"size": 7}, cbar_kws={"label": "PR-AUC"}, ax=ax)  # fmt: skip
+    ax.set_xlabel("")
+    ax.set_title("PR-AUC par tag et par modèle (tags triés par support du test)")
+    ax.tick_params(axis="x", rotation=25)
     return fig
 
 
@@ -154,24 +157,6 @@ def plot_top_tokens(model, tags: list[str], k: int = 8) -> plt.Figure:
     return fig
 
 
-def plot_literature(ours: dict[str, float], literature: dict[str, float]) -> plt.Figure:
-    """MF1 top-20 : nos modèles face aux résultats publiés (données différentes)."""
-    items = {**literature, **ours}
-    names = sorted(items, key=items.get)
-    fig, ax = plt.subplots(figsize=(8, 4.5))
-    ax.barh(
-        names,
-        [items[n] for n in names],
-        color=[ACCENT if n in ours else GREY for n in names],
-    )
-    for y, n in enumerate(names):
-        ax.text(items[n] + 0.005, y, f"{items[n]:.3f}", va="center", fontsize=8)
-    ax.set_xlabel("MF1 sur le top-20")
-    ax.set_title("Repères de la littérature (données et splits différents)")
-    ax.set_xlim(0, max(items.values()) + 0.08)
-    return fig
-
-
 # ---------- Exploration des données ----------
 
 
@@ -179,8 +164,8 @@ def _tag_counts(df: pd.DataFrame) -> pd.Series:
     return df["tags"].explode().dropna().value_counts()
 
 
-def plot_tag_distribution(df: pd.DataFrame) -> plt.Figure:
-    """Fréquence des tags (échelle log), les 8 tags du sujet en évidence."""
+def plot_tag_distribution(df: pd.DataFrame, rare: int = 20) -> plt.Figure:
+    """Fréquence des tags (échelle log), effectif affiché, seuil des tags rares en pointillé."""
     counts = _tag_counts(df).sort_values()
     fig, ax = plt.subplots(figsize=(8, 9))
     ax.barh(
@@ -188,9 +173,33 @@ def plot_tag_distribution(df: pd.DataFrame) -> plt.Figure:
         counts.values,
         color=[ACCENT if t in SUBJECT_TAGS else BASE for t in counts.index],
     )
+    for y, n in enumerate(counts.values):
+        ax.text(n * 1.08, y, str(n), va="center", fontsize=7, color="#444")
+    ax.axvline(rare, color=GREY, ls="--", lw=1)
+    ax.text(rare * 1.08, 0.5, f"{rare} exemples", fontsize=8, color=GREY)
     ax.set_xscale("log")
     ax.set_xlabel("Nombre de problèmes (échelle log)")
     ax.set_title("Distribution des tags (orange : tags du sujet)")
+    return fig
+
+
+def plot_split_support(
+    Y_train: np.ndarray, Y_test: np.ndarray, tags: list[str], few: int = 5
+) -> plt.Figure:
+    """Positifs par tag dans le train et le test : sous `few` positifs, le F1 de test est du bruit."""
+    order = np.argsort(Y_train.sum(axis=0))
+    n_train, n_test = Y_train.sum(axis=0)[order], Y_test.sum(axis=0)[order]
+    names = [tags[k] for k in order]
+    y = np.arange(len(names))
+    fig, ax = plt.subplots(figsize=(8, 9))
+    ax.barh(y + 0.2, n_train, 0.4, color=BASE, label="train")
+    ax.barh(y - 0.2, n_test, 0.4, color=[ACCENT if n < few else GREY for n in n_test],
+            label=f"test (orange : moins de {few} positifs)")  # fmt: skip
+    ax.set_yticks(y, names)
+    ax.set_xscale("log")
+    ax.set_xlabel("Nombre de positifs (échelle log)")
+    ax.set_title("Positifs par tag après le split 80/20")
+    ax.legend(frameon=False, loc="lower right")
     return fig
 
 

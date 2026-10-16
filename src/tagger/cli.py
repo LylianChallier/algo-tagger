@@ -14,14 +14,21 @@ from tagger.data import (
     DATA_DIR,
     SPLIT_PATH,
     binarize_tags,
+    cv_folds,
     frame_from_records,
     read_records,
     split_train_test,
 )
-from tagger.evaluate import compute_metrics, make_scopes, per_tag_report
-from tagger.experiments import make_config
+from tagger.evaluate import (
+    compute_metrics,
+    make_scopes,
+    metrics_table,
+    per_tag_report,
+    tune_thresholds,
+)
+from tagger.experiments import cross_val_proba
 from tagger.features import add_code_columns
-from tagger.pipeline import fit_predict
+from tagger.models import FINAL_MODEL, MODELS, build_model
 
 MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "tagger.joblib"
 
@@ -53,22 +60,24 @@ def train(
     output: Path = typer.Option(MODEL_PATH, help="Fichier du modèle sauvegardé."),
     n_splits: int = typer.Option(5, help="Nombre de folds pour régler les seuils."),
 ) -> None:
-    """Entraîne sur les 80 % hors test, règle les seuils par CV, sauvegarde le modèle."""
+    """Entraîne le modèle retenu sur les 80 % hors test, règle les seuils par CV, sauvegarde."""
     start = time.perf_counter()
     df = add_code_columns(frame_from_records(read_records(data_dir)))
     Y, tags = binarize_tags(df)
     train_idx, _ = split_train_test(df, Y)
-    train_df = df.iloc[train_idx].reset_index(drop=True)
-    config = make_config()
-    # le « test » passé à fit_predict est vide : on ne veut ici que le modèle et les seuils
-    result = fit_predict(train_df, Y[train_idx], train_df.head(1), config, n_splits)
+    train_df, Y_train = df.iloc[train_idx].reset_index(drop=True), Y[train_idx]
+    spec = MODELS[FINAL_MODEL]
+    # seuils réglés sur les probabilités hors-fold, jamais sur des lignes déjà vues
+    P_oof = cross_val_proba(spec, train_df, Y_train, list(cv_folds(Y_train, n_splits)))
     output.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(
         {
-            "model": result.model,
-            "thresholds": result.thresholds,
+            "model": build_model(spec).fit(train_df, Y_train),
+            "thresholds": tune_thresholds(Y_train, P_oof),
             "tags": tags,
-            "config": config,
+            # top-20 figé sur les fréquences du train, pas sur le jeu évalué
+            "scopes": make_scopes(Y_train, tags),
+            "name": FINAL_MODEL,
         },
         output,
         compress=3,
@@ -120,7 +129,7 @@ def evaluate(
     ),
     per_tag: bool = typer.Option(True, help="Afficher le rapport par tag."),
 ) -> None:
-    """Calcule MF1, mF1 et PR-AUC (37 tags, top-20, 8 tags du sujet) et le rapport par tag."""
+    """PR-AUC, MF1, mF1, accuracy, précision et rappel (37 tags et top-20), puis rapport par tag."""
     start = time.perf_counter()
     bundle = _load_bundle(model_path)
     records = read_records(folder)
@@ -140,17 +149,16 @@ def evaluate(
     df, P, _ = _predict(bundle, records)
     tags = bundle["tags"]
     Y, _ = binarize_tags(df, tags)
-    scopes = make_scopes(Y, tags)
-    metrics = compute_metrics(Y, P, bundle["thresholds"], scopes)
+    metrics = metrics_table(
+        compute_metrics(Y, P, bundle["thresholds"], bundle["scopes"])
+    )
 
-    table = Table(title=f"Métriques sur {len(df)} problèmes")
+    table = Table(title=f"Métriques sur {len(df)} problèmes ({bundle['name']})")
     table.add_column("périmètre")
-    for name in ("MF1", "mF1", "PRAUC"):
+    for name in metrics.columns:
         table.add_column(name, justify="right")
-    for scope in scopes:
-        table.add_row(
-            scope, *(f"{metrics[f'{scope}_{m}']:.3f}" for m in ("MF1", "mF1", "PRAUC"))
-        )
+    for scope, row in metrics.iterrows():
+        table.add_row(scope, *(f"{v:.3f}" for v in row))
     console.print(table)
 
     if per_tag:
