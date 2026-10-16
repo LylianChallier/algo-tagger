@@ -60,7 +60,7 @@ uv run tagger evaluate code_classification_dataset   # MF1, mF1, PR-AUC + rappor
 ## Reproduire les résultats
 
 - [notebooks/01_exploration.ipynb](notebooks/01_exploration.ipynb) : exploration, réglage de C et sélection des features.
-- [notebooks/03_final_method.ipynb](notebooks/03_final_method.ipynb) : la méthode pas à pas, les figures et la comparaison à la littérature.
+- [notebooks/02_final_method.ipynb](notebooks/02_final_method.ipynb) : la méthode pas à pas, les figures et la comparaison à la littérature.
 - L'historique des métriques de toutes les expériences est dans `reports/metrics_history.jsonl` (réécrit par `01_exploration.ipynb`).
 - Paramètres de la LR : [configs/logreg.json](configs/logreg.json) (choisis par CV).
 
