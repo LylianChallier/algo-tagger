@@ -86,7 +86,6 @@ uv run tagger evaluate code_classification_dataset mon_test.txt --predictions re
 - [notebooks/01_exploration.ipynb](notebooks/01_exploration.ipynb) : lecture des papiers, exploration, sous-représentation.
 - [notebooks/02_modeles.ipynb](notebooks/02_modeles.ipynb) : réglage de C, les cinq modèles, comparaison, analyse par tag (≈ 3 min, plus ≈ 7 min au premier calcul des embeddings, mis en cache dans `data/embeddings/`).
 - Résultats exportés dans `reports/results_cv.csv`, `reports/results_test.csv`, `reports/per_tag_test.csv` ; figures dans `reports/figures/`.
-- Plan de présentation : [reports/slides_plan.md](reports/slides_plan.md).
 
 ## Structure
 

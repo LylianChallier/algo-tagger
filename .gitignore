@@ -13,3 +13,4 @@ wheels/
 *.zip
 models/
 data/embeddings/
+reports/slides_plan.md
