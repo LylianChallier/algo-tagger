@@ -1,8 +1,10 @@
 [project]
 name = "algo-tagger"
-version = "0.1.0"
-description = "Add your description here"
+version = "1.0.0"
+description = "Multi-label tagging of Codeforces problems from statement, specs and code"
 readme = "README.md"
+license = "MIT"
+authors = [{ name = "Lylian Challier" }]
 requires-python = ">=3.12"
 dependencies = [
     "joblib>=1.4.0",
@@ -16,6 +18,9 @@ dependencies = [
     "typer>=0.27.3",
     "sentence-transformers>=6.1.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/LylianChallier/algo-tagger"
 
 [project.scripts]
 tagger = "tagger.cli:app"
